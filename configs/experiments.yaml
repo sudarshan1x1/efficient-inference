@@ -136,3 +136,45 @@ experiments:
       - {name: max_seqs_32,  max_num_seqs: 32}
       - {name: max_seqs_64,  max_num_seqs: 64}
       - {name: max_seqs_256, max_num_seqs: 256}
+
+  # 9) Repeatability: the headline configs, run 3x with run_repeats() into
+  #    repeat_core__r1..r3. Report mean +/- std across repeats.
+  repeat_core:
+    workload: fixed
+    policy: closed
+    levels: [1, 10, 50, 100]
+    configs:
+      - name: cb_fp16
+      - name: cb_fp16_small_kv
+        gpu_memory_utilization: 0.35
+        levels: [100]
+
+  repeat_prefix:
+    workload: shared_prefix
+    prefix_len: 448
+    policy: closed
+    levels: [50]
+    configs:
+      - name: prefix_cache_off
+        prefix_caching: false
+      - name: prefix_cache_on
+        prefix_caching: true
+
+  # 10) Attention kernel: same prompt-length sweep at one user, two vLLM attention
+  #     backends. If TTFT's growth with prompt length changes with the backend, the
+  #     prefill gap vs HF (Exp 6) is the attention kernel. The backend vLLM actually
+  #     used is parsed from its log (attention_backend column), so a silently ignored
+  #     setting cannot pass unnoticed.
+  attention_backend:
+    workload: fixed
+    policy: closed
+    levels: [1]
+    configs:
+      - {name: triton_isl_128,  isl: 128,  attention_backend: TRITON_ATTN}
+      - {name: triton_isl_256,  isl: 256,  attention_backend: TRITON_ATTN}
+      - {name: triton_isl_512,  isl: 512,  attention_backend: TRITON_ATTN}
+      - {name: triton_isl_1024, isl: 1024, attention_backend: TRITON_ATTN}
+      - {name: flex_isl_128,  isl: 128,  attention_backend: FLEX_ATTENTION}
+      - {name: flex_isl_256,  isl: 256,  attention_backend: FLEX_ATTENTION}
+      - {name: flex_isl_512,  isl: 512,  attention_backend: FLEX_ATTENTION}
+      - {name: flex_isl_1024, isl: 1024, attention_backend: FLEX_ATTENTION}

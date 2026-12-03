@@ -43,6 +43,8 @@ Once the GPU is saturated, only the first kind reduces latency (Little's law).
 | 6 | Prompt length, vLLM vs HF | Why is vLLM's first token slower at one user? (Attention kernel on sm75; my first prediction was falsified) |
 | 7 | Model size, 0.5B / 1.5B / 3B | How does decode time scale with weight bytes? |
 | 8 | Admission control | What does capping concurrent sequences trade? |
+| 9 | Repeatability (3 runs of the headline configs) | How large is run-to-run variation? *(added Dec 2026, results pending)* |
+| 10 | Attention backend, TRITON_ATTN vs FLEX_ATTENTION | Does the prefill gap in Experiment 6 follow the attention kernel? *(added Dec 2026, results pending)* |
 
 ## Quick start (Colab)
 
@@ -50,13 +52,24 @@ Once the GPU is saturated, only the first kind reduces latency (Little's law).
 2. Run cells 1-5: GPU check, Drive mount, install, write the framework to Drive, load the plan. After the install cell, restart the session once.
 3. Run cell 6, a 3-minute smoke test. `n_failed` and `output_len_mismatch` must both be 0.
 4. Run the experiment cells (7-14). Each one is resumable: if Colab disconnects, re-run setup and the same cell.
-5. Run the analysis cells (15) on any runtime, CPU included.
+5. Optional: run cells 14b (repeatability, ~50 min) and 14c (attention backend, ~12 min).
+6. Run the analysis cells (15) on any runtime, CPU included.
 
-About 3 hours of T4 time in total; two sessions fit the free tier.
+About 3 hours of T4 time for Experiments 1-8, plus ~1 hour for 9-10; two or three sessions fit the free tier.
+
+## Reproducing the results
+
+- **Pinned environment:** `requirements.txt` lists the exact versions behind the report: vLLM 0.33.0, which installs PyTorch 2.14.0 (CUDA 13.0). The notebook's install cell pins the same vLLM version.
+- **Exact server settings:** every configuration's launch command is in `results/<experiment>/<config>/command.txt`, and all settings are in `configs/experiments.yaml`.
+- **Summaries:** `results/<experiment>/summary.csv` holds one row per configuration and concurrency level, with every metric in the report.
+- **Raw data:** per-request timings (every token gap), 1-second monitor samples and server logs are in [the raw-results release](https://github.com/sudarshan1x1/efficient-inference/releases) (too large for the repository). Unzip it into `results/` to rerun every analysis cell, including the steady-state and stall analyses.
+- **Workload:** prompts are cut from the systalyze coding corpus, which the notebook downloads at runtime (not redistributed here). Prompt selection is deterministic (seed 0), so every rerun replays the same prompts.
+- **Hardware variation:** Colab assigns T4s with the same specification, but clocks and thermal state vary. Experiment 9 measures how much that moves the results.
 
 ## Layout
 
 ```
+requirements.txt           pinned versions used for every result (vLLM 0.33.0)
 configs/experiments.yaml   the plan: model, workload, configs per experiment
 infbench/workload.py       fixed-length prompts (token IDs) from the systalyze coding corpus
 infbench/server.py         vLLM / HF server subprocess: start, health check, stop, KV capacity and memory from logs

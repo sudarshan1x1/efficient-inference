@@ -1,0 +1,10 @@
+# Versions used for every result in the report (Colab T4, November 2026).
+# vLLM pins its own PyTorch build; it installed torch 2.14.0 (CUDA 13.0).
+vllm==0.33.0
+nest_asyncio
+nvidia-ml-py
+aiohttp
+pyyaml
+pandas
+matplotlib
+psutil

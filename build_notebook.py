@@ -55,11 +55,11 @@ md("""
 vLLM brings its own PyTorch build. If the cell ends with a message asking to restart, do
 **Runtime → Restart session**, then continue from step 2 (skip this cell).
 
-If the latest vLLM fails to start on the T4 (sm 7.5 is an older architecture and support can
-change between releases), set `VLLM_VERSION` to a release known to work and re-run.
+`VLLM_VERSION` is pinned to 0.33.0, the version behind every result in the report (it installs
+PyTorch 2.14.0 with CUDA 13.0). Set it to `''` to try the latest release instead.
 """)
 code("""
-VLLM_VERSION = ''   # e.g. '==0.11.0' to pin; '' = latest
+VLLM_VERSION = '==0.33.0'   # the version every reported result used; '' = latest
 !pip install -q "vllm{VLLM_VERSION}" nest_asyncio nvidia-ml-py aiohttp pyyaml
 !python -c "import vllm, torch; print('vllm', vllm.__version__, '| torch', torch.__version__, '| cuda', torch.cuda.is_available())"
 """)
@@ -185,6 +185,28 @@ Look at the per-user speed (`per_user_tok_per_s`) vs TTFT vs total throughput.
 """)
 code("runner.run_experiment(plan, 'admission_control', RESULTS_DIR)")
 
+md("""
+## 14b · Experiment 9 — repeatability: headline configs, 3 runs each (~50 min)
+Every claim in the report that rests on a single run gets repeated: continuous batching at 1/10/50/100
+users, the small KV cache at 100 users, and prefix caching off/on at 50 users. Each repeat restarts the
+servers and replays the same prompts, so the spread measures run-to-run variation of the system.
+Results land in `repeat_core__r1..r3` and `repeat_prefix__r1..r3`; the run resumes after a disconnect.
+""")
+code("""
+runner.run_repeats(plan, 'repeat_core', RESULTS_DIR, repeats=3)
+runner.run_repeats(plan, 'repeat_prefix', RESULTS_DIR, repeats=3)
+""")
+
+md("""
+## 14c · Experiment 10 — attention backend: TRITON_ATTN vs FLEX_ATTENTION (~12 min)
+Experiment 6 found vLLM's prompt processing getting costlier per token than PyTorch's as prompts grow, and
+attributed it to the attention kernel. Here the same sweep runs on two vLLM attention backends. If the
+slope changes with the backend, the attention kernel is confirmed as the cause. The backend vLLM actually
+used is read from its log, so a setting it silently ignored shows up in the `attention_backend` column.
+A backend that cannot start on the T4 is skipped, not fatal.
+""")
+code("runner.run_experiment(plan, 'attention_backend', RESULTS_DIR)")
+
 md("## 15 · Analysis")
 code("""
 sweep = analyze.steady_state(RESULTS_DIR, 'concurrency_sweep')   # adds steady-state TTFT/E2E columns
@@ -277,6 +299,43 @@ used, max_len, block = 512 + 128, 2048, 16
 print(f"KV per token: {bytes_per_tok/1024:.0f} KiB | KV pool: {cap*bytes_per_tok/2**30:.2f} GiB = {cap:,} tokens")
 print(f"Reserve-max-length server: {cap // max_len} requests fit, {100*(1-used/max_len):.0f}% of each reservation unused")
 print(f"Paged (vLLM):              {cap // used} requests fit, waste < 1 block = {100*(block-1)/used:.1f}% worst case")
+""")
+
+code("""
+# Experiment 9: run-to-run variation (mean, std, coefficient of variation across 3 repeats)
+import pandas as pd
+rc = analyze.load_repeats(RESULTS_DIR, 'repeat_core')
+summ = analyze.repeat_summary(rc)
+keep = ['config', 'concurrency', 'n_reps'] + [f'{m}_{st}' for m in
+        ['output_tok_per_s', 'ttft_ss_p95_ms', 'itl_p50_ms', 'itl_stall_pct', 'e2e_ss_p95_ms']
+        for st in ('mean', 'std', 'cv_pct')]
+summ[[c for c in keep if c in summ]].round(1)
+""")
+code("""
+# Headline ratios, computed within each repeat (removes run-to-run drift), then mean ± std
+rp = analyze.load_repeats(RESULTS_DIR, 'repeat_prefix')
+pd.DataFrame([
+    analyze.paired_ratio(rc, 'cb_fp16_small_kv', 'cb_fp16', 'ttft_ss_p95_ms', 100),
+    analyze.paired_ratio(rc, 'cb_fp16_small_kv', 'cb_fp16', 'output_tok_per_s', 100),
+    analyze.paired_ratio(rp, 'prefix_cache_on', 'prefix_cache_off', 'output_tok_per_s', 50),
+    analyze.paired_ratio(rp, 'prefix_cache_off', 'prefix_cache_on', 'ttft_p95_ms', 50),
+    analyze.paired_ratio(rp, 'prefix_cache_off', 'prefix_cache_on', 'itl_p95_ms', 50),
+]).round(3)
+""")
+code("""
+# Experiment 10: TTFT at one user vs prompt length, per attention backend (+ HF from Experiment 6)
+ab = analyze.load(RESULTS_DIR, 'attention_backend')
+used = ab['attention_backend'] if 'attention_backend' in ab else pd.Series(index=ab.index, dtype=object)
+ab['backend'] = used.fillna(ab['attention_backend_requested'])
+print('requested -> used:', sorted(set(zip(ab.attention_backend_requested, ab.backend))))
+pl = analyze.load(RESULTS_DIR, 'prompt_length')
+hf = pl[(pl.engine == 'hf') & (pl.concurrency == 1)].assign(backend='HF (PyTorch SDPA)')
+both = pd.concat([ab[['isl', 'backend', 'ttft_p50_ms']], hf[['isl', 'backend', 'ttft_p50_ms']]])
+analyze.metric_vs(both, 'isl', 'ttft_p50_ms', 'backend', 'TTFT p50 at 1 user (ms)', 'Prompt tokens',
+                  logx=True, save=f'{RESULTS_DIR}/attention_backend_ttft.png')
+piv = both.pivot_table(index='isl', columns='backend', values='ttft_p50_ms')
+slope = (piv.loc[1024] - piv.loc[512]) / 512          # marginal ms per prompt token, 512 -> 1024
+display(piv.round(1)); print('marginal cost, ms per token (512 -> 1024):'); print(slope.round(3))
 """)
 
 md("""

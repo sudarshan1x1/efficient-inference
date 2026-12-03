@@ -78,12 +78,12 @@ def _build_requests(kind: str, stream, corpus, n: int, wcfg: dict, exp: dict):
 
 
 def run_experiment(plan: dict, exp_name: str, results_dir: str | Path,
-                   only: list[str] | None = None) -> Path:
+                   only: list[str] | None = None, out_name: str | None = None) -> Path:
     from transformers import AutoTokenizer
 
     exp = plan["experiments"][exp_name]
     wcfg = plan["workload"]
-    out = Path(results_dir) / exp_name
+    out = Path(results_dir) / (out_name or exp_name)
     out.mkdir(parents=True, exist_ok=True)
     summary_csv = out / "summary.csv"
     done = _done(summary_csv)
@@ -128,10 +128,10 @@ def run_experiment(plan: dict, exp_name: str, results_dir: str | Path,
             if key != server_key:              # reuse the server if nothing changed
                 if server:
                     server.stop()
-                server = VLLMServer(model, args, cdir / "server.log", port=plan.get("port", 8000),
-                                    engine=engine)
-                (cdir / "command.txt").write_text(" ".join(server.command) + "\n")
-                server.start(timeout_s=plan.get("server_timeout_s", 900))
+                server = _start_server(plan, cfg, model, args, engine, cdir)
+                if server is None:             # backend not supported here: skip config
+                    server_key = None
+                    continue
                 server_key = key
                 # warm-up prompts come from the END of the stream so they never
                 # overlap (and pre-cache) any measured prompt
@@ -157,7 +157,8 @@ def run_experiment(plan: dict, exp_name: str, results_dir: str | Path,
 
                 res, wall, mon = asyncio.run(_level())
                 row = summarize(res, wall, mon.samples, mon.counter_delta, extra={
-                    "experiment": exp_name, "config": name, "concurrency": c, "policy": policy,
+                    "experiment": out_name or exp_name, "config": name, "concurrency": c,
+                    "policy": policy, "attention_backend_requested": cfg.get("attention_backend") or "auto",
                     "engine": engine,
                     "model": model, "isl": wc["isl"],
                     "osl": wc["osl"] if exp.get("workload") != "variable_osl" else "variable",
@@ -196,3 +197,43 @@ def _print_row(r: dict) -> None:
           f"{r.get('output_tok_per_s', float('nan')):7.1f} out tok/s | "
           f"KV max {r.get('kv_usage_pct_max', float('nan')):5.1f}% | "
           f"preempt {r.get('preemptions', 0):.0f}")
+
+
+def _start_server(plan, cfg, model, args, engine, cdir):
+    """Start the server for one config. When a config asks for a specific attention
+    backend, try the CLI flag first, then the environment variable that older
+    vLLM releases read; if both fail, skip the config instead of aborting the run.
+    The backend vLLM actually used is parsed from its log (attention_backend column)."""
+    timeout = plan.get("server_timeout_s", 900)
+    port = plan.get("port", 8000)
+    server = VLLMServer(model, args, cdir / "server.log", port=port, engine=engine)
+    (cdir / "command.txt").write_text(" ".join(server.command) + "\n")
+    if not cfg.get("attention_backend"):
+        server.start(timeout_s=timeout)
+        return server
+    backend = str(cfg["attention_backend"])
+    try:
+        server.start(timeout_s=timeout)
+        return server
+    except Exception as exc:  # noqa: BLE001
+        print(f"[runner] --attention-backend {backend} failed ({str(exc).splitlines()[0]}); "
+              f"retrying with VLLM_ATTENTION_BACKEND={backend}")
+    args2 = config_to_args({**cfg, "_backend_via_env": True})
+    server = VLLMServer(model, args2, cdir / "server.log", port=port, engine=engine,
+                        env={"VLLM_ATTENTION_BACKEND": backend})
+    (cdir / "command.txt").write_text(f"VLLM_ATTENTION_BACKEND={backend} " + " ".join(server.command) + "\n")
+    try:
+        server.start(timeout_s=timeout)
+        return server
+    except Exception as exc:  # noqa: BLE001
+        print(f"[runner] backend {backend} could not start on this GPU/vLLM; skipping {cfg['name']}.\n"
+              f"{str(exc)[-1500:]}")
+        return None
+
+
+def run_repeats(plan: dict, exp_name: str, results_dir: str | Path, repeats: int = 3) -> list[Path]:
+    """Run one experiment `repeats` times into <exp>__r1, <exp>__r2, ... (each resumable).
+    Every repeat restarts the servers and replays the same prompts, so the spread across
+    repeats measures run-to-run variation of the system, not of the workload."""
+    return [run_experiment(plan, exp_name, results_dir, out_name=f"{exp_name}__r{i}")
+            for i in range(1, repeats + 1)]

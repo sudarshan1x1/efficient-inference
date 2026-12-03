@@ -53,7 +53,11 @@ def summarize(results: list[RequestResult], wall_s: float, samples: list[dict],
         if steady:
             row.update({k.replace("ttft", "ttft_ss"): v for k, v in _stats("ttft", [r.ttft for r in steady]).items()})
             row.update({k.replace("e2e", "e2e_ss"): v for k, v in _stats("e2e", [r.e2e for r in steady]).items()})
-        row.update(_stats("itl", [g for r in ok for g in r.itl]))       # pooled token gaps
+        gaps = [g for r in ok for g in r.itl]
+        row.update(_stats("itl", gaps))                                    # pooled token gaps
+        if gaps:  # stall = a gap > 2.5x the typical gap (prefill steps interrupting decode)
+            med = float(np.median(gaps))
+            row["itl_stall_pct"] = 100 * float(np.mean([g > 2.5 * med for g in gaps]))
         row.update(_stats("e2e", [r.e2e for r in ok]))
         tpot = [(r.e2e - r.ttft) / (r.output_tokens - 1) for r in ok if r.output_tokens > 1]
         row.update(_stats("tpot", tpot))                                  # per-request avg

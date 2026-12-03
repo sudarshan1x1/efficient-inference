@@ -209,3 +209,47 @@ def steady_state(results_dir, experiment, df: pd.DataFrame | None = None) -> pd.
             df.loc[i, f"{col}_p50_ms"] = np.percentile(v, 50)
             df.loc[i, f"{col}_p95_ms"] = np.percentile(v, 95)
     return df
+
+
+REPEAT_METRICS = ["output_tok_per_s", "ttft_ss_p50_ms", "ttft_ss_p95_ms", "itl_p50_ms",
+                  "itl_p95_ms", "itl_p99_ms", "itl_stall_pct", "e2e_ss_p95_ms", "e2e_p95_ms",
+                  "kv_usage_pct_max", "preemptions", "prefix_hit_rate_pct"]
+
+
+def load_repeats(results_dir, experiment) -> pd.DataFrame:
+    """All repeats of one experiment (<exp>__r1, __r2, ...) in one frame, with a `rep`
+    column and steady-state columns recomputed from the raw per-request files."""
+    frames = []
+    for d in sorted(Path(results_dir).glob(f"{experiment}__r*")):
+        if (d / "summary.csv").exists():
+            f = steady_state(results_dir, d.name)
+            f["rep"] = int(d.name.rsplit("__r", 1)[1])
+            frames.append(f)
+    if not frames:
+        raise FileNotFoundError(f"no repeats of {experiment!r} under {results_dir}")
+    return pd.concat(frames, ignore_index=True)
+
+
+def repeat_summary(reps: pd.DataFrame, metrics=None) -> pd.DataFrame:
+    """Mean, standard deviation and coefficient of variation (std / mean, %) across
+    repeats for each config and concurrency. Report results as mean ± std."""
+    metrics = [m for m in (metrics or REPEAT_METRICS) if m in reps]
+    g = reps.groupby(["config", "concurrency"])[metrics]
+    mean, std = g.mean(), g.std(ddof=1)
+    out = pd.concat({"mean": mean, "std": std, "cv_pct": 100 * std / mean}, axis=1)
+    out.columns = [f"{m}_{stat}" for stat, m in out.columns]
+    out["n_reps"] = g.size()
+    return out.reset_index()
+
+
+def paired_ratio(reps: pd.DataFrame, num_cfg: str, den_cfg: str, metric: str,
+                 concurrency: int) -> dict:
+    """A ratio between two configs computed WITHIN each repeat, then summarized, e.g.
+    small-KV TTFT / full-KV TTFT. Pairing by repeat removes run-to-run drift."""
+    import numpy as np
+    a = reps[(reps.config == num_cfg) & (reps.concurrency == concurrency)].set_index("rep")[metric]
+    b = reps[(reps.config == den_cfg) & (reps.concurrency == concurrency)].set_index("rep")[metric]
+    r = (a / b).dropna()
+    return {"ratio": f"{num_cfg} / {den_cfg}", "metric": metric, "concurrency": concurrency,
+            "per_rep": [round(float(x), 3) for x in r], "mean": float(np.mean(r)),
+            "std": float(np.std(r, ddof=1)) if len(r) > 1 else float("nan")}

@@ -38,15 +38,19 @@ def config_to_args(cfg: dict) -> list[str]:
         a += ["--max-num-batched-tokens", str(cfg["max_num_batched_tokens"])]
     if cfg.get("enforce_eager"):
         a += ["--enforce-eager"]
+    if cfg.get("attention_backend") and not cfg.get("_backend_via_env"):
+        a += ["--attention-backend", str(cfg["attention_backend"])]
     a += [str(x) for x in cfg.get("extra_args", [])]
     return a
 
 
 class VLLMServer:
     def __init__(self, model: str, args: list[str], log_path: str | Path,
-                 port: int = 8000, served_name: str = "bench", engine: str = "vllm"):
+                 port: int = 8000, served_name: str = "bench", engine: str = "vllm",
+                 env: dict | None = None):
         self.model, self.args, self.port, self.served_name = model, args, port, served_name
         self.engine = engine
+        self.env = dict(env or {})
         self.log_path = Path(log_path)
         self.base_url = f"http://127.0.0.1:{port}"
         self.proc: subprocess.Popen | None = None
@@ -68,7 +72,7 @@ class VLLMServer:
         print("[server] " + " ".join(self.command))
         self._log = open(self.log_path, "w")
         self.proc = subprocess.Popen(self.command, stdout=self._log, stderr=subprocess.STDOUT,
-                                     start_new_session=True, env=os.environ.copy())
+                                     start_new_session=True, env={**os.environ, **self.env})
         t0 = time.time()
         while time.time() - t0 < timeout_s:
             if self.proc.poll() is not None:

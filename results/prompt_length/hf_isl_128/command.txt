@@ -1,0 +1,1 @@
+/usr/bin/python3 /content/drive/MyDrive/efficient-inference/infbench/hf_server.py --model Qwen/Qwen2.5-1.5B-Instruct --host 127.0.0.1 --port 8000 --served-model-name bench --max-model-len 2048 --dtype half

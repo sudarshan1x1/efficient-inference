@@ -1,0 +1,1 @@
+/usr/local/bin/vllm serve Qwen/Qwen2.5-1.5B-Instruct --host 127.0.0.1 --port 8000 --served-model-name bench --dtype half --max-model-len 2048 --gpu-memory-utilization 0.35 --max-num-seqs 256 --no-enable-prefix-caching

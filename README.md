@@ -14,10 +14,12 @@ Qwen2.5-1.5B-Instruct (FP16 unless noted), vLLM 0.33.0. Every request used a 512
 | --- | --- |
 | Naive HF server to vLLM with continuous batching, 100 users | **22.6x throughput** (2.0x engine x 11.3x batching) |
 | Prefix caching on a shared 448-token prompt, 50 users | **+68% throughput**, TTFT p95 4.1x lower |
-| KV cache too small for the load, 100 users | -12% throughput, but **steady-state TTFT p95 6.6x worse** |
+| KV cache too small for the load, 100 users | -12% throughput, but **steady-state TTFT p95 about 6x worse** (6.2 ± 0.7 over 3 runs) |
 | AWQ 4-bit vs FP16 weights | 1.86x throughput at 1 user, **0.97x at 100** |
 | Decode cost model, fitted across 0.5B / 1.5B / 3B | **4.6 ms + 4.1 ms per GB of weights** per token (~240 GB/s, 76% of T4 peak) |
-| Generation stalls, 100 users, default settings | **16.4% of token gaps** stalled ~450 ms (18% predicted from first principles) |
+| Generation stalls, 100 users, default settings | **16.7% ± 0.1% of token gaps** stalled ~450 ms (18% predicted from first principles) |
+| Repeatability, 3 runs of the headline configs | All headline ratios reproduced; throughput varied 0.1-3% within a session |
+| Attention on the T4 | Triton-generated attention ran 24-59x slower than PyTorch's kernel, and its default tiles exceed the T4's 64 KB shared memory per block |
 
 **Main conclusion:** optimizations come in two kinds.
 
@@ -40,11 +42,11 @@ Once the GPU is saturated, only the first kind reduces latency (Little's law).
 | 3 | Static vs continuous batching | What does continuous batching buy when answer lengths vary? |
 | 4 | KV cache on vs off (HF) | What does the KV cache itself save? |
 | 5 | Chunked-prefill budget | How does step size trade first-token time against stalls? |
-| 6 | Prompt length, vLLM vs HF | Why is vLLM's first token slower at one user? (Attention kernel on sm75; my first prediction was falsified) |
+| 6 | Prompt length, vLLM vs HF | Why is vLLM's first token slower at one user? (My first prediction was falsified) |
 | 7 | Model size, 0.5B / 1.5B / 3B | How does decode time scale with weight bytes? |
 | 8 | Admission control | What does capping concurrent sequences trade? |
-| 9 | Repeatability (3 runs of the headline configs) | How large is run-to-run variation? *(added Dec 2026, results pending)* |
-| 10 | Attention backend, TRITON_ATTN vs FLEX_ATTENTION | Does the prefill gap in Experiment 6 follow the attention kernel? *(added Dec 2026, results pending)* |
+| 9 | Repeatability (3 runs of the headline configs) | How large is run-to-run variation? |
+| 10 | Attention backend (TRITON_ATTN vs FLEX_ATTENTION) + standalone kernel test | Does the prefill gap in Experiment 6 follow the attention kernel? |
 
 ## Quick start (Colab)
 
@@ -99,7 +101,8 @@ docs/figures/              figures used in this README and the report
 - Fixed answer lengths in most experiments, which synchronize completions and exaggerate stall size.
 - One GPU generation (T4, sm75) and one model family (Qwen2.5).
 - Output quality was not measured.
-- The attention-kernel explanation in Experiment 6 has not been verified with kernel profiling.
+- Experiment 10 makes attention a plausible cause of vLLM's slower long-prompt processing on the T4, but its exact share was not measured inside vLLM (that needs kernel profiling).
+- Repeats ran within one Colab session; absolute throughput moved up to 4% between sessions, while ratios stayed stable.
 
 ## Acknowledgements
 
